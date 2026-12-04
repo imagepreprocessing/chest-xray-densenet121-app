@@ -1,31 +1,41 @@
 from pathlib import Path
+import urllib.request
 import cv2
 import numpy as np
 import streamlit as st
 import tensorflow as tf
 
-st.set_page_config(page_title='DenseNet121 Chest X-Ray Screening', layout='wide')
+st.set_page_config(page_title="DenseNet121 Chest X-Ray Screening", layout="wide")
 
 IMG_SIZE = (224, 224)
-CLASS_NAMES = ['Normal', 'Pneumonia', 'TB']
-MODEL_PATH = Path('outputs/models/densenet121_cxr.keras')
-MODEL_URL="https://github.com/azubuikegoodness659-creator/chest-xray-densenet121-app/releases/download/v1.0-model/densenet121_cxr.keras"
+CLASS_NAMES = ["Normal", "Pneumonia", "TB"]
+MODEL_PATH = Path("outputs/models/densenet121_cxr.keras")
+MODEL_URL = "https://github.com/azubuikegoodness659-creator/chest-xray-densenet121-app/releases/download/v1.0-model/densenet121_cxr.keras"
+
+
 
 @st.cache_resource
 def load_cxr_model():
+    if not MODEL_PATH.exists():
+        if not MODEL_URL.startswith("http"):
+            st.error("Set MODEL_URL in imageapp.py to your GitHub Release asset download URL.")
+            st.stop()
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with st.spinner("Downloading DenseNet121 model weights on first startup..."):
+            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
     return tf.keras.models.load_model(MODEL_PATH)
 
 
 def find_densenet_backbone(model):
     for layer in model.layers:
-        if 'densenet' in layer.name.lower() and isinstance(layer, tf.keras.Model):
+        if "densenet" in layer.name.lower() and isinstance(layer, tf.keras.Model):
             return layer
-    raise ValueError('Nested DenseNet backbone not found in model.')
+    raise ValueError("Nested DenseNet backbone not found in model.")
 
 
 def compute_gradcam(full_model, img_array, pred_index=None):
     backbone = find_densenet_backbone(full_model)
-    last_conv = backbone.get_layer('relu')
+    last_conv = backbone.get_layer("relu")
     feat_extractor = tf.keras.Model(backbone.inputs, [last_conv.output, backbone.output])
 
     head_layers = []
@@ -62,33 +72,29 @@ def check_image_sharpness(gray_img):
 
 
 def reset_uploader():
-    st.session_state['uploader_key'] = st.session_state.get('uploader_key', 0) + 1
+    st.session_state["uploader_key"] = st.session_state.get("uploader_key", 0) + 1
     st.rerun()
 
 
-if 'uploader_key' not in st.session_state:
-    st.session_state['uploader_key'] = 0
+if "uploader_key" not in st.session_state:
+    st.session_state["uploader_key"] = 0
 
-st.title('Chest X-Ray Disease Classification & Grad-CAM Screening')
-st.caption('DenseNet121 Diagnostic Aid — Normal | Pneumonia | Tuberculosis (TB)')
-
-if not MODEL_PATH.exists():
-    st.error(f'Model file not found at {MODEL_PATH}. Ensure outputs/models/densenet121_cxr.keras exists.')
-    st.stop()
+st.title("Chest X-Ray Disease Classification & Grad-CAM Screening")
+st.caption("DenseNet121 Diagnostic Aid — Normal | Pneumonia | Tuberculosis (TB)")
 
 model = load_cxr_model()
 
 header_left, header_right = st.columns([3.5, 1.5])
 with header_left:
-    st.markdown('**Drag and drop** a chest X-ray image below, or click **Browse files**.')
+    st.markdown("**Drag and drop** a chest X-ray image below, or click **Browse files**.")
 with header_right:
-    if st.button('Predict Another Image', key='top_reset_btn', type='primary', use_container_width=True):
+    if st.button("Predict Another Image", key="top_reset_btn", type="primary", use_container_width=True):
         reset_uploader()
 
 uploaded_file = st.file_uploader(
-    'Drag and drop chest X-ray here (JPG, JPEG, PNG)',
-    type=['jpg', 'jpeg', 'png'],
-    key=f'cxr_uploader_{st.session_state["uploader_key"]}',
+    "Drag and drop chest X-ray here (JPG, JPEG, PNG)",
+    type=["jpg", "jpeg", "png"],
+    key=f"cxr_uploader_{st.session_state['uploader_key']}",
 )
 
 if uploaded_file is not None:
@@ -96,7 +102,7 @@ if uploaded_file is not None:
     bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
 
     if bgr is None:
-        st.error('Could not decode the uploaded image. Please upload a valid JPG or PNG X-ray.')
+        st.error("Could not decode the uploaded image. Please upload a valid JPG or PNG X-ray.")
         st.stop()
 
     rgb_resized = cv2.cvtColor(cv2.resize(bgr, IMG_SIZE), cv2.COLOR_BGR2RGB)
@@ -113,24 +119,26 @@ if uploaded_file is not None:
 
     if sharpness < 60.0:
         st.warning(
-            f'Low image sharpness detected (score: {sharpness:.1f}). Blurry or low-resolution phone captures '
-            'can reduce diagnostic accuracy and cause false-positive TB predictions. Retake a sharper photo if possible.'
+            f"Low image sharpness detected (score: {sharpness:.1f}). Blurry or low-resolution phone captures "
+            "can reduce diagnostic accuracy and cause false-positive TB predictions. Retake a sharper photo if possible."
         )
 
     col1, col2, col3 = st.columns([1, 1, 1.1])
     with col1:
-        st.subheader('Uploaded X-Ray')
+        st.subheader("Uploaded X-Ray")
         st.image(rgb_resized, use_container_width=True)
     with col2:
-        st.subheader('Grad-CAM Lung Focus')
+        st.subheader("Grad-CAM Lung Focus")
         st.image(overlay, use_container_width=True)
     with col3:
-        st.subheader('Prediction Results')
-        st.metric('Predicted Condition', CLASS_NAMES[pred_idx], f'{probs[pred_idx]*100:.2f}% confidence')
+        st.subheader("Prediction Results")
+        st.metric("Predicted Condition", CLASS_NAMES[pred_idx], f"{probs[pred_idx]*100:.2f}% confidence")
         for idx, cls_name in enumerate(CLASS_NAMES):
-            st.write(f'**{cls_name}**: {probs[idx]*100:.2f}%')
+            st.write(f"**{cls_name}**: {probs[idx]*100:.2f}%")
             st.progress(float(probs[idx]))
 
     st.divider()
-    if st.button('Predict Another Image', key='bottom_reset_btn', type='primary'):
+    if st.button("Predict Another Image", key="bottom_reset_btn", type="primary"):
         reset_uploader()
+
+st.caption("Disclaimer: Educational and assistive screening aid only; not a substitute for clinical diagnosis.")
