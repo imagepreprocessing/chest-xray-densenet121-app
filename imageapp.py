@@ -9,7 +9,7 @@ st.set_page_config(page_title='DenseNet121 Chest X-Ray Screening', layout='wide'
 IMG_SIZE = (224, 224)
 CLASS_NAMES = ['Normal', 'Pneumonia', 'TB']
 MODEL_PATH = Path('outputs/models/densenet121_cxr.keras')
-
+MODEL_URL="https://github.com/azubuikegoodness659-creator/chest-xray-densenet121-app/releases/download/v1.0-model/densenet121_cxr.keras"
 
 @st.cache_resource
 def load_cxr_model():
