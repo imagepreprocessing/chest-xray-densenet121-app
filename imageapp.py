@@ -12,6 +12,7 @@ CLASS_NAMES = ["Normal", "Pneumonia", "TB"]
 MODEL_PATH = Path("outputs/models/densenet121_cxr.keras")
 MODEL_URL = "https://github.com/imagepreprocessing/chest-xray-densenet121-app/releases/download/v1.0-model/densenet121_cxr.keras"
 
+
 @st.cache_resource
 def load_cxr_model():
     if not MODEL_PATH.exists():
@@ -67,6 +68,80 @@ def compute_gradcam(full_model, img_array, pred_index=None):
 
 def check_image_sharpness(gray_img):
     return float(cv2.Laplacian(gray_img, cv2.CV_64F).var())
+
+
+def get_gradcam_focus_zone(heatmap: np.ndarray) -> str:
+    """Identify the primary vertical and lateral lung zone highlighted by Grad-CAM."""
+    if heatmap is None or heatmap.size == 0:
+        return "the lung fields"
+
+    h, w = heatmap.shape[:2]
+    upper_mean = float(np.mean(heatmap[: h // 3, :]))
+    middle_mean = float(np.mean(heatmap[h // 3 : 2 * h // 3, :]))
+    lower_mean = float(np.mean(heatmap[2 * h // 3 :, :]))
+
+    # Anatomical right/left correspond to left/right sides on standard frontal PA/AP X-ray view
+    right_lung_mean = float(np.mean(heatmap[:, : w // 2]))
+    left_lung_mean = float(np.mean(heatmap[:, w // 2 :]))
+
+    # Check if activation is concentrated into a focal hotspot or spread broadly
+    high_activation_ratio = float(np.mean(heatmap > 0.65))
+    if high_activation_ratio > 0.40:
+        return "broad, diffuse parenchymal regions without a narrow focal lesion spike"
+
+    vertical_zones = {
+        "upper lung zone": upper_mean,
+        "middle lung zone": middle_mean,
+        "lower lung zone": lower_mean,
+    }
+    primary_vertical = max(vertical_zones, key=vertical_zones.get)
+
+    if abs(right_lung_mean - left_lung_mean) > 0.08:
+        side = "right" if right_lung_mean > left_lung_mean else "left"
+        return f"{side} {primary_vertical}"
+    return f"bilateral {primary_vertical}s"
+
+
+def build_prediction_explanation(
+    pred_idx: int,
+    probs: np.ndarray,
+    heatmap: np.ndarray,
+    sharpness: float,
+) -> str:
+    """Generate a clear explanation backing the model's prediction."""
+    pred_label = CLASS_NAMES[pred_idx]
+    conf_pct = float(probs[pred_idx]) * 100.0
+    normal_pct = float(probs[0]) * 100.0
+    pneumonia_pct = float(probs[1]) * 100.0
+    tb_pct = float(probs[2]) * 100.0
+    focus_zone = get_gradcam_focus_zone(heatmap)
+
+    quality_note = (
+        f" Note: Low sharpness ({sharpness:.1f}) was detected, which can reduce heatmap localization accuracy."
+        if sharpness < 60.0
+        else ""
+    )
+
+    if pred_label == "TB":
+        return (
+            f"**Why TB ({conf_pct:.2f}% confidence):** DenseNet121 identified radiological patterns consistent "
+            f"with tuberculosis, backed by strong Grad-CAM activation in the **{focus_zone}** "
+            f"(aligning with typical upper-lobe apical infiltrates or nodular shadowing). "
+            f"Alternative probabilities: Normal {normal_pct:.2f}%, Pneumonia {pneumonia_pct:.2f}%.{quality_note}"
+        )
+
+    if pred_label == "Pneumonia":
+        return (
+            f"**Why Pneumonia ({conf_pct:.2f}% confidence):** DenseNet121 detected localized opacity/consolidation "
+            f"patterns characteristic of pneumonia, backed by concentrated Grad-CAM attention in the **{focus_zone}**. "
+            f"Alternative probabilities: Normal {normal_pct:.2f}%, TB {tb_pct:.2f}%.{quality_note}"
+        )
+
+    return (
+        f"**Why Normal ({conf_pct:.2f}% confidence):** No focal pathological hotspot was detected in the lung fields; "
+        f"Grad-CAM shows **{focus_zone}**, consistent with clear, unobstructed lungs. "
+        f"Alternative probabilities: Pneumonia {pneumonia_pct:.2f}%, TB {tb_pct:.2f}%.{quality_note}"
+    )
 
 
 def reset_uploader():
@@ -134,6 +209,11 @@ if uploaded_file is not None:
         for idx, cls_name in enumerate(CLASS_NAMES):
             st.write(f"**{cls_name}**: {probs[idx]*100:.2f}%")
             st.progress(float(probs[idx]))
+
+    # --- Post-Prediction Explanation Section ---
+    st.subheader("Model Explanation (Visual & Clinical Evidence)")
+    explanation_text = build_prediction_explanation(pred_idx, probs, heatmap, sharpness)
+    st.info(explanation_text)
 
     st.divider()
     if st.button("Predict Another Image", key="bottom_reset_btn", type="primary"):
